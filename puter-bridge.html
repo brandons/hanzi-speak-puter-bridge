@@ -3,66 +3,78 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Hanzi Speak — Puter bridge</title>
+    <title>Hanzi Speak — Puter</title>
     <!--
-      HOSTING: This page must be served from a normal web origin (NOT bundled
-      into the extension), because Manifest V3 forbids the extension's own pages
-      from loading remote scripts like puter.js. Deploy it anywhere static —
-      GitHub Pages, Netlify, Cloudflare Pages, your own domain — then paste the
-      resulting URL into the extension's AI Chat settings ("Bridge page URL").
-
-      The extension embeds this page in a hidden iframe and talks to it over
-      window.postMessage. This page runs puter.ai.chat under its own origin, so
-      Puter's user-pays / login flow works without any API key in the extension.
+      HOSTING: served from a normal web origin (NOT bundled into the extension),
+      so it may load remote scripts like puter.js. The Hanzi Speak side panel
+      opens THIS page in a top-level window (window.open) on a user click, so the
+      Puter sign-in popup is allowed and the session is first-party. The side
+      panel then posts chat turns here and we run puter.ai.chat.
     -->
     <script src="https://js.puter.com/v2/"></script>
+    <style>
+      body { font-family: system-ui, sans-serif; margin: 2rem; line-height: 1.5; color: #222; }
+      #status { color: #555; }
+      button { font-size: 1rem; padding: .6rem 1.1rem; cursor: pointer; border-radius: 8px;
+        border: 1px solid #888; background: #f5f5f5; }
+      button:disabled { opacity: .6; cursor: default; }
+    </style>
   </head>
   <body>
-    <p>Hanzi Speak — Puter bridge. Keep this page reachable; the extension talks to it.</p>
+    <h3>Hanzi Speak · Puter</h3>
+    <p id="status">Starting…</p>
+    <button id="signin" style="display:none">Sign in to Puter</button>
     <script>
-      // The extension passes its own origin so we only reply to it.
-      function post(parentWin, msg) {
-        try { parentWin.postMessage(msg, "*"); } catch (_) {}
+      const opener = window.opener;
+      const setStatus = (t) => { document.getElementById("status").textContent = t; };
+      const toOpener = (msg) => { try { opener && opener.postMessage(msg, "*"); } catch (_) {} };
+
+      function ready() {
+        setStatus("Connected ✓  You can return to the extension — keep this window open.");
+        toOpener({ type: "puter-bridge-ready" });
       }
 
       async function handleChat(d, source) {
+        const reply = (m) => { try { (source || opener).postMessage(m, "*"); } catch (_) {} };
         try {
-          // d.messages is [{role:"system",...},{role:"user",...},...]
-          const resp = await puter.ai.chat(d.messages, false, {
-            model: d.model || "gpt-5-nano",
-          });
-          // Non-streamed responses expose the text at resp.message.content.
+          const resp = await puter.ai.chat(d.messages, false, { model: d.model || "gpt-5-nano" });
           let text = "";
-          if (resp && resp.message && typeof resp.message.content === "string") {
-            text = resp.message.content;
-          } else if (resp && Array.isArray(resp.message?.content)) {
-            // Some models return content as an array of blocks.
-            text = resp.message.content.map((b) => b.text || "").join("");
-          } else if (typeof resp === "string") {
-            text = resp;
-          } else {
-            text = JSON.stringify(resp);
-          }
-          post(source, { type: "puter-chat-result", id: d.id, text });
+          if (resp && resp.message && typeof resp.message.content === "string") text = resp.message.content;
+          else if (resp && Array.isArray(resp.message && resp.message.content)) text = resp.message.content.map((b) => b.text || "").join("");
+          else if (typeof resp === "string") text = resp;
+          else text = JSON.stringify(resp);
+          reply({ type: "puter-chat-result", id: d.id, text });
         } catch (err) {
-          post(source, {
-            type: "puter-chat-error",
-            id: d.id,
-            error: (err && err.message) || String(err),
-          });
+          reply({ type: "puter-chat-error", id: d.id, error: (err && err.message) || String(err) });
         }
       }
 
       window.addEventListener("message", (e) => {
         const d = e.data || {};
-        if (d && d.type === "puter-chat") handleChat(d, e.source);
+        if (d.type === "puter-chat") handleChat(d, e.source);
       });
 
-      // Announce readiness to whoever embedded us (now and on load).
-      post(window.parent, { type: "puter-bridge-ready" });
-      window.addEventListener("load", () =>
-        post(window.parent, { type: "puter-bridge-ready" })
-      );
+      async function init() {
+        const btn = document.getElementById("signin");
+        let signedIn = false;
+        try { signedIn = await puter.auth.isSignedIn(); } catch (_) {}
+        if (signedIn) { ready(); return; }
+        setStatus("Sign in to Puter to start chatting — Puter covers the AI cost.");
+        btn.style.display = "inline-block";
+        btn.addEventListener("click", async () => {
+          btn.disabled = true;
+          setStatus("Opening Puter sign-in…");
+          try {
+            await puter.auth.signIn(); // popup allowed: this runs inside a click in a top-level window
+            btn.style.display = "none";
+            ready();
+          } catch (e) {
+            btn.disabled = false;
+            setStatus("Sign-in failed: " + ((e && e.message) || e));
+          }
+        });
+      }
+      window.addEventListener("load", init);
     </script>
   </body>
 </html>
